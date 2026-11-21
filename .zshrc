@@ -1,25 +1,13 @@
-# If you come from bash you might have to change your $PATH.
-# export PATH=$HOME/bin:$HOME/.local/bin:/usr/local/bin:$PATH
-
-# Path to your Oh My Zsh installation.
-export ZSH="$HOME/.oh-my-zsh"
-
-ZSH_THEME="powerlevel10k/powerlevel10k"
-plugins=(git)
-
 if [[ -t 0 ]]; then
-  if [[ -r "$ZSH/oh-my-zsh.sh" ]]; then
-    source "$ZSH/oh-my-zsh.sh"
-  else
-    # Oh My Zsh normally initializes Tab completion.
-    autoload -Uz compinit && compinit
-    if [[ -r "$HOME/powerlevel10k/powerlevel10k.zsh-theme" ]]; then
-      source "$HOME/powerlevel10k/powerlevel10k.zsh-theme"
-    fi
-  fi
+  autoload -Uz compinit && compinit
 
-  # To customize prompt, run `p10k configure` or edit ~/.p10k.zsh.
-  [[ ! -f ~/.p10k.zsh ]] || source ~/.p10k.zsh
+  autoload -Uz vcs_info
+  zstyle ':vcs_info:*' enable git
+  zstyle ':vcs_info:git:*' formats ' %F{green}%b%f'
+  zstyle ':vcs_info:git:*' actionformats ' %F{green}%b%f %F{yellow}%a%f'
+  precmd_functions+=(vcs_info)
+  setopt prompt_subst
+  PROMPT=$'\n%F{blue}%~%f${vcs_info_msg_0_}\n%(?.%F{green}.%F{red})❯%f '
 fi
 
 # history setup
@@ -66,6 +54,7 @@ function y() {
 alias ghidra='/opt/homebrew/Caskroom/ghidra/11.3-20250205/ghidra_11.3_PUBLIC/ghidraRun'
 alias zookeeper='zookeeper-server-start /opt/homebrew/etc/zookeeper/zoo.cfg'
 alias kafka='kafka-server-start /opt/homebrew/etc/kafka/server.properties'
+alias claude-personal='CLAUDE_CONFIG_DIR="$HOME/.claude-personal" claude'
 export PATH="/opt/homebrew/opt/postgresql@18/bin:$PATH"
 
 # pnpm
@@ -90,3 +79,6 @@ if [[ -o interactive && -t 0 ]]; then
   # Load highlighting after plugins that register line-editor widgets, including fzf.
   [[ -r $ZSH_SYNTAX_HIGHLIGHTING ]] && source "$ZSH_SYNTAX_HIGHLIGHTING"
 fi
+
+# Vite+ bin (https://viteplus.dev)
+. "/Users/ryanchan/.config/vite-plus/env"
