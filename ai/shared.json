@@ -1,0 +1,23 @@
+{
+  "claudeHomes": ["~/.claude", "~/.claude-personal", "~/.claude_freelance"],
+  "claudeShared": ["settings.json", "plugins", "rules"],
+  "mcpServers": {
+    "chrome-devtools": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "chrome-devtools-mcp@1.12.0", "--autoConnect", "--usageStatistics=false", "--performanceCrux=false"],
+      "env": {}
+    },
+    "slack": {
+      "type": "http",
+      "url": "https://mcp.slack.com/mcp",
+      "oauth": { "clientId": "1601185624273.8899143856786", "callbackPort": 3118 },
+      "codexPlugin": "slack@openai-curated-remote"
+    }
+  },
+  "plugins": {
+    "pstack": { "claude": "pstack@cursor-plugins", "codex": "pstack@pstack-claude" },
+    "vibe-wise": { "claude": "vibe-wise@anthropic-plugin-directory", "codex": "vibe-wise@vibe-wise" },
+    "figma": { "claude": "figma@claude-plugins-official", "codex": "figma@openai-curated-remote" }
+  }
+}

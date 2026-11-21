@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+set -euo pipefail
+IFS=$'\n'
+set -f
+
+CONFIG=${AI_SYNC_CONFIG:-$(dirname "$(realpath "$0")")/shared.json}
+export CODEX_HOME=${CODEX_HOME:-$HOME/.codex}
+case ${1:-} in
+  --check) CHECK=1 ;;
+  "") CHECK=0 ;;
+  *) echo "usage: ai-sync [--check]  (--check lists pending changes and exits 1 if there are any)" >&2; exit 2 ;;
+esac
+PENDING=0
+cd "$HOME"
+
+cfg() { jq -r "$@" "$CONFIG"; }
+info() { echo "info: $*"; }
+warn() { echo "warn: $*" >&2; }
+short() { case $1 in "$HOME"/*) echo "~${1#"$HOME"}" ;; *) echo "$1" ;; esac; }
+has() { grep -qxF -- "$1" <<<"$2"; }
+
+act() {
+  local who=$1 what=$2 verb=$3
+  shift 3
+  PENDING=$((PENDING + 1))
+  if [ "$CHECK" = 1 ]; then
+    echo "$who $what: would $verb"
+  else
+    echo "$who $what: $verb"
+    "$@"
+  fi
+}
+
+# The default account keeps its state in ~/.claude.json and only finds it with CLAUDE_CONFIG_DIR unset;
+# setting it to ~/.claude points Claude at ~/.claude/.claude.json instead.
+is_default() { [ "$1" = "$HOME/.claude" ]; }
+state_of() { if is_default "$1"; then echo "$1.json"; else echo "$1/.claude.json"; fi; }
+claude_at() {
+  local h=$1
+  shift
+  if is_default "$h"; then env -u CLAUDE_CONFIG_DIR claude "$@"; else CLAUDE_CONFIG_DIR=$h claude "$@"; fi
+}
+installed() {
+  jq -r '.plugins // {} | to_entries[] | select(any(.value[]; (.scope // "user") == "user")) | .key' \
+    "$1/plugins/installed_plugins.json" 2>/dev/null || true
+}
+missing_marketplaces() {
+  jq -r --argjson hub "$(cat "$HUB/plugins/known_marketplaces.json" 2>/dev/null || echo '{}')" \
+    'to_entries[] | select($hub[.key] == null) | .value.source | .repo // .url // .path // empty' \
+    "$1/plugins/known_marketplaces.json" 2>/dev/null || true
+}
+merge_json() { jq -s '.[0] * .[1]' "$1" "$2" >"$2.ai-sync.tmp" && mv "$2.ai-sync.tmp" "$2"; }
+
+HOMES=$(cfg --arg home "$HOME" '.claudeHomes[] | sub("^~"; $home) | rtrimstr("/")')
+HUB=$(head -n 1 <<<"$HOMES")
+OTHERS=$(tail -n +2 <<<"$HOMES")
+for h in $HOMES; do [ -d "$h" ] || { echo "ai-sync: $h does not exist; create it or drop it from $CONFIG" >&2; exit 2; }; done
+
+adopt() {
+  local h=$1 i=$2 who
+  who=$(short "$h")
+  case $i in
+    settings.json) act "$who" "$i" "merge into hub, hub wins" merge_json "$h/$i" "$HUB/$i" ;;
+    plugins)
+      # A marketplace declared only in the merged settings is unknown to `claude plugin install` until added.
+      for src in $(missing_marketplaces "$h"); do
+        act "$who" "marketplace $src" "add to hub" claude_at "$HUB" plugin marketplace add "$src"
+      done
+      for id in $(installed "$h"); do
+        has "$id" "$(installed "$HUB")" || act "$who" "plugin $id" "install into hub" claude_at "$HUB" plugin install "$id"
+      done ;;
+    *) [ ! -d "$h/$i" ] || act "$who" "$i" "copy into hub, hub wins" rsync -a --ignore-existing "$h/$i/" "$HUB/$i/" ;;
+  esac
+}
+
+for h in $OTHERS; do
+  for i in $(cfg '.claudeShared[]'); do
+    p=$h/$i t=$HUB/$i who=$(short "$h")
+    [ "$(readlink "$p")" = "$t" ] && continue
+    [ -e "$t" ] || { warn "$who $i: hub has no $i, skipped"; continue; }
+    [ ! -e "$p" ] || [ -L "$p" ] || adopt "$h" "$i"
+    if [ -e "$p" ] || [ -L "$p" ]; then
+      bak=$p.bak-$(date +%Y%m%d)
+      if [ -e "$bak" ] || [ -L "$bak" ]; then bak=$bak-$(date +%H%M%S); fi
+      act "$who" "$i" "back up to ${bak##*/}" mv "$p" "$bak"
+    fi
+    act "$who" "$i" "link to $(short "$t")" ln -s "$t" "$p"
+  done
+done
+
+NAMES=$(cfg -c '.mcpServers | keys')
+for h in $HOMES; do
+  who=$(short "$h") s=$(state_of "$h")
+  for n in $(cfg '.mcpServers | keys[]'); do
+    want=$(cfg -c --arg n "$n" '.mcpServers[$n] | del(.codexPlugin)')
+    state=$(jq -r --arg n "$n" --argjson w "$want" \
+      '.mcpServers[$n] as $h | if $h == null then "absent" elif $h == $w then "same" else "differs" end' "$s" 2>/dev/null || echo absent)
+    [ "$state" = same ] && continue
+    [ "$state" = absent ] || act "$who" "mcp $n" "remove, differs from shared.json" claude_at "$h" mcp remove -s user "$n"
+    act "$who" "mcp $n" add claude_at "$h" mcp add-json -s user "$n" "$want"
+  done
+  for n in $(jq -r --argjson want "$NAMES" '.mcpServers // {} | keys[] | select(IN($want[]) | not)' "$s" 2>/dev/null || true); do
+    info "$who mcp $n: not in shared.json, kept"
+  done
+done
+
+CLAUDE_IDS=$(cfg '[.plugins[].claude // empty] | unique[]')
+for id in $CLAUDE_IDS; do
+  has "$id" "$(installed "$HUB")" || act "$(short "$HUB")" "plugin $id" install claude_at "$HUB" plugin install "$id"
+done
+for id in $(jq -r '.enabledPlugins // {} | to_entries[] | select(.value == true) | .key' "$HUB/settings.json" 2>/dev/null || true); do
+  has "$id" "$CLAUDE_IDS" || info "$(short "$HUB") plugin $id: enabled but not in shared.json, so not mirrored to Codex"
+done
+
+CODEX_MCP=$(codex mcp list --json)
+for n in $(cfg '.mcpServers | to_entries[] | select(.value.codexPlugin == null) | .key'); do
+  state=$(cfg --arg n "$n" --argjson have "$CODEX_MCP" '
+    def norm: if .command then {command, args: (.args // []), env: (.env // {})} else {url} end;
+    (.mcpServers[$n] | norm) as $w
+    | ([$have[] | select(.name == $n) | .transport | norm] | first)
+    | if . == null then "absent" elif . == $w then "same" else "differs" end')
+  [ "$state" = same ] && continue
+  [ "$state" = absent ] || act codex "mcp $n" "remove, differs from shared.json" codex mcp remove "$n"
+  eval "argv=($(cfg --arg n "$n" '.mcpServers[$n]
+    | [(.env // {} | to_entries[] | "--env", "\(.key)=\(.value)")]
+      + if .command then ["--", .command] + (.args // []) else ["--url", .url] end | @sh'))"
+  act codex "mcp $n" add codex mcp add "$n" "${argv[@]}"
+done
+
+CODEX_PLUGINS=$(codex plugin list --json)
+for id in $(cfg '[(.plugins[].codex // empty), (.mcpServers[].codexPlugin // empty)] | unique[]'); do
+  state=$(jq -r --arg id "$id" '[.. | objects | select(has("pluginId")) | select(.pluginId == $id and .installed)]
+    | if length == 0 then "absent" elif any(.[]; .enabled) then "ok" else "disabled" end' <<<"$CODEX_PLUGINS")
+  case $state in
+    absent) act codex "plugin $id" install codex plugin add "$id" ;;
+    disabled) info "codex plugin $id: installed but disabled" ;;
+  esac
+done
+
+if [ "$PENDING" = 0 ]; then
+  echo "in sync"
+elif [ "$CHECK" = 1 ]; then
+  echo "$PENDING action(s) pending"
+  exit 1
+else
+  echo "$PENDING action(s) applied"
+fi
